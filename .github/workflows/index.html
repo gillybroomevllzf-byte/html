@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<title>Deployment Runner - Self Host</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100%22><text y=%22.9em%22 font-size=%2290%22>🚀</text></svg>">
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+body { background: #0f172a; color: #e2e8f0; font-family: system-ui, sans-serif; }
+.card { background: rgba(30,41,59,0.9); border-radius: 1rem; padding: 1.5rem; box-shadow: 0 10px 25px rgba(0,0,0,0.6); }
+input, textarea, select { width: 100%; padding: 0.75rem; border-radius: 0.5rem; border: 1px solid #334155; background: #1e293b; color: #f1f5f9; }
+label { font-weight: 600; margin-bottom: 0.25rem; display: block; }
+button { padding: 0.75rem 1rem; border-radius: 0.75rem; font-weight: bold; transition: all 0.3s ease; }
+button:hover { transform: scale(1.05); }
+#toast { position: fixed; bottom: 1rem; right: 1rem; background: #334155; color: #fff; padding: 0.75rem 1rem; border-radius: 0.5rem; opacity: 0; transition: opacity 0.3s ease; }
+#toast.show { opacity: 1; }
+</style>
+</head>
+<body class="flex justify-center items-center min-h-screen p-4">
+<div class="card max-w-xl w-full">
+  <h1 class="text-2xl font-bold mb-4">🚀 Deployment Runner</h1>
+
+  <div class="mb-4">
+    <label for="token">GitHub Token</label>
+    <textarea id="token" rows="3" placeholder="Dán GitHub Personal Access Token của bạn"></textarea>
+  </div>
+
+  <div class="mb-4">
+    <label for="crdCode">Code CRD</label>
+    <input type="text" id="crdCode" placeholder="Nhập code CRD (ví dụ: 4/0AX4...)" />
+  </div>
+
+  <div class="mb-4">
+    <label for="accessPin">Mã PIN (6+ số)</label>
+    <input type="text" id="accessPin" placeholder="Mặc định: 123456" />
+  </div>
+
+  <button id="runBtn" class="w-full bg-gradient-to-r from-blue-500 to-teal-500 text-white">Chạy CRD Job</button>
+</div>
+
+<div id="toast"></div>
+
+<script>
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.innerText = msg;
+  t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 4000);
+}
+
+function getWorkflowContent(code, pin) {
+  const uniqueId = `# Batch-ID: ${Date.now()}-${Math.random()}`;
+  const onTrigger = `on:\n  workflow_dispatch:`;
+  return `name: CRD Environment Setup
+${uniqueId}
+${onTrigger}
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Setup Dependencies
+        run: |
+          Invoke-WebRequest -Uri "https://dl.google.com/chrome/install/standalonesetup64.exe" -OutFile "browser_setup.exe"
+          Start-Process -FilePath ".\\browser_setup.exe" -ArgumentList "/silent /install" -Wait
+          Invoke-WebRequest -Uri "https://dl.google.com/edgedl/chrome-remote-desktop/chromeremotedesktophost.msi" -OutFile "access_tool.msi"
+          Start-Process -FilePath "msiexec.exe" -ArgumentList "/i access_tool.msi /quiet" -Wait
+      - name: Initialize Host Service
+        run: |
+          & "$env:ProgramFiles(x86)\\Google\\Chrome Remote Desktop\\CurrentVersion\\remoting_start_host.exe" --code="${code}" --redirect-url="https://remotedesktop.google.com/_/oauthredirect" --name="$env:COMPUTERNAME" --pin=${pin}
+      - name: Keep Runner Alive
+        run: |
+          Write-Output "Runner alive for 6 hours..."
+          Start-Sleep -Seconds 21600`;
+}
+
+async function githubApi(endpoint, token, method="GET", body=null) {
+  const res = await fetch(`https://api.github.com${endpoint}`, {
+    method, headers: { "Authorization": `token ${token}`, "Accept": "application/vnd.github.v3+json" },
+    body: body ? JSON.stringify(body) : null
+  });
+  if (!res.ok) throw new Error(`GitHub API error ${res.status}`);
+  return await res.json();
+}
+
+document.getElementById("runBtn").addEventListener("click", async () => {
+  const token = document.getElementById("token").value.trim();
+  const code = document.getElementById("crdCode").value.trim();
+  const pin = document.getElementById("accessPin").value.trim() || "123456";
+
+  if (!token || !code) { showToast("Vui lòng nhập đầy đủ Token và Code CRD!"); return; }
+
+  try {
+    const user = await githubApi("/user", token);
+    const owner = user.login;
+    const repo = "ci-build-env";
+    const workflow = "build.yml";
+    showToast("Xác thực thành công, đang thiết lập workflow...");
+
+    // Tạo repo nếu chưa có
+    try { await githubApi(`/repos/${owner}/${repo}`, token); }
+    catch { await githubApi("/user/repos", token, "POST", { name: repo, private: false }); }
+
+    // Up workflow file
+    const content = btoa(unescape(encodeURIComponent(getWorkflowContent(code, pin))));
+    await githubApi(`/repos/${owner}/${repo}/contents/.github/workflows/${workflow}`, token, "PUT", {
+      message: "ci: setup CRD workflow", content
+    });
+
+    // Trigger workflow run
+    await githubApi(`/repos/${owner}/${repo}/actions/workflows/${workflow}/dispatches`, token, "POST", { ref: "main" });
+
+    showToast("Đã kích hoạt CRD Job thành công!");
+  } catch (e) {
+    showToast("Lỗi: " + e.message);
+  }
+});
+</script>
+</body>
+</html>
